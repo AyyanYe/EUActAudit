@@ -16,6 +16,60 @@ from core.eu_ai_act_context import (
 )
 from core.vector_store import identify_relevant_articles
 
+REQUIRED_FACTS = [
+    {
+        "key": "domain",
+        "question": "Which domain does the system operate in (e.g., employment, credit, education, healthcare, public services, law enforcement)?",
+    },
+    {
+        "key": "role",
+        "question": "Are you the provider (built the model) or the deployer (using a model from someone else)?",
+    },
+    {
+        "key": "purpose",
+        "question": "What is the system's primary purpose (e.g., candidate screening, credit scoring, fraud detection)?",
+    },
+    {
+        "key": "decision_stage",
+        "question": "Where does the system sit in the decision process (advisory, pre-screening, or final decision)?",
+    },
+    {
+        "key": "automation",
+        "question": "Is the system fully automated, or does a human review and override its outputs?",
+    },
+    {
+        "key": "data_type",
+        "question": "What type of data does it use (personal data, biometric data, sensitive data, or non-personal)?",
+    },
+    {
+        "key": "affected_stakeholders",
+        "question": "Who is affected by the system's outcomes (e.g., candidates, employees, customers, students)?",
+    },
+    {
+        "key": "deployment_region",
+        "question": "Where will the system be deployed (EU only, mixed regions, or outside the EU)?",
+    },
+    {
+        "key": "human_oversight",
+        "question": "What human oversight is in place (who can pause or override decisions)?",
+    },
+]
+
+
+def _is_missing(value: str | None) -> bool:
+    if value is None:
+        return True
+    normalized = str(value).strip().lower()
+    return normalized in {"", "unknown", "unsure", "n/a", "na"}
+
+
+def _missing_facts(facts: dict) -> list[dict]:
+    missing = []
+    for item in REQUIRED_FACTS:
+        if _is_missing(facts.get(item["key"])):
+            missing.append(item)
+    return missing
+
 # <--- LOAD THE ENV FILE IMMEDIATELY ---
 load_dotenv()
 
@@ -78,6 +132,17 @@ class GovernanceEngine:
         You are an Expert Compliance Auditor for the EU AI Act (2025).
         Your job is to listen to the user and EXTRACT structured facts about their AI system.
 
+        EXTRACT THESE SPECIFIC KEYS if mentioned:
+        - "domain": Area of use (e.g., recruitment, credit_scoring, chatbot, healthcare).
+        - "role": "provider" (built it) or "deployer" (bought/using it).
+        - "purpose": Specific goal (e.g., ranking_candidates, detecting_fraud).
+        - "decision_stage": "advisory", "pre_screening", "final_decision".
+        - "data_type": "personal", "biometric", "sensitive", "non_personal".
+        - "automation": "fully_automated", "human_in_the_loop", "human_on_the_loop".
+        - "context": Where used? (e.g., workplace, public_space, school).
+        - "affected_stakeholders": Who is affected (e.g., candidates, employees, customers).
+        - "deployment_region": "eu_only", "mixed", "non_eu".
+        - "human_oversight": Short description of who can override or pause decisions.
         CRITICAL: Extract BOTH positive AND negative facts. If the user says "we do not have X", "no X", "none", "we don't do that", 
         that is a FACT indicating a GAP. Capture it explicitly as "absent" or "no".
         
@@ -253,6 +318,28 @@ class GovernanceEngine:
         The LLM always generates the response. Only terminal events (UNACCEPTABLE ban,
         Article 14 refusal) are hardcoded — and those are handled in interview.py, not here.
         """
+        missing_info = _missing_facts(facts)
+        next_question = missing_info[0]["question"] if missing_info else None
+
+        prompt = f"""
+        You are a Senior EU AI Act Compliance Consultant.
+
+        CURRENT STATE:
+        - Known Facts: {json.dumps(facts)}
+        - Assessed Risk Level: {risk_level}
+        - Next Question: {next_question}
+
+        GOAL:
+        1. Acknowledge what the user just said in one short sentence.
+        2. If risk is HIGH or UNACCEPTABLE, add a brief warning.
+        3. Ask the next targeted question (use the provided Next Question exactly).
+        4. If there is no Next Question, suggest generating the compliance report.
+
+        Keep it concise (2-3 sentences). Do not lecture. Be helpful.
+        """
+
+        res = await self.llm.ainvoke(prompt)
+        return res.content
         topic_ask_count = topic_ask_count or {}
         stuck_on_topic = stuck_on_topic or ""
         workflow_steps = workflow_steps or []
